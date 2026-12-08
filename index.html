@@ -213,6 +213,7 @@ const TEXT = {
   expUntitled: 'Untitled expense',
   expNum: 'Expense {n}',
   lblExpDate: 'Date',
+  lblInvRef: 'Invoice / Ref. #',
   lblDesc: 'Description',
   lblVendor: 'Vendor / payee',
   lblCategory: 'Category (optional)',
@@ -281,6 +282,7 @@ const TEXT = {
   pdfContents: 'Contents',
   pdfExpHeader: 'Expense {n} of {total}',
   pdfExpDate: 'Date',
+  pdfInvRef: 'Invoice / Ref. #',
   pdfDesc: 'Description',
   pdfVendor: 'Vendor / payee',
   pdfCategory: 'Category',
@@ -396,6 +398,7 @@ function newExpense(p = {}) {
     open: true,
     date: p.date || '',
     description: p.description || '',
+    invoiceRef: p.invoiceRef || '',
     vendor: p.vendor || '',
     category: p.category || '',
     amount: p.amount ?? '',
@@ -486,6 +489,7 @@ function renderExpense(exp) {
     h('div', { class: 'exp-body' },
       h('div', { class: 'grid' },
         field('date', 'lblExpDate', 'date'),
+        field('invoiceRef', 'lblInvRef', 'text'),
         field('description', 'lblDesc', 'text'),
         field('vendor', 'lblVendor', 'text'),
         field('category', 'lblCategory', 'text', { list: 'cat-list' }),
@@ -584,7 +588,7 @@ function addExpense() {
 
 function duplicateExpense(exp) {
   const copy = newExpense({
-    date: exp.date, description: exp.description, vendor: exp.vendor,
+    date: exp.date, invoiceRef: exp.invoiceRef, description: exp.description, vendor: exp.vendor,
     category: exp.category, amount: exp.amount, currency: exp.currency,
   });
   state.expenses.splice(state.expenses.indexOf(exp) + 1, 0, copy);
@@ -719,7 +723,7 @@ function serialize() {
     exportedAt: new Date().toISOString(),
     claim: { ...state.claim },
     expenses: state.expenses.map((e) => ({
-      id: e.id, open: e.open, date: e.date, description: e.description, vendor: e.vendor,
+      id: e.id, open: e.open, date: e.date, invoiceRef: e.invoiceRef, description: e.description, vendor: e.vendor,
       category: e.category, amount: e.amount, currency: e.currency,
       attachments: attachmentMeta(e),
     })),
@@ -1055,7 +1059,7 @@ function drawDivider(ctx, entry) {
   y -= 40;
 
   const rows = [
-    [t('pdfExpDate'), exp.date], [t('pdfDesc'), exp.description], [t('pdfVendor'), exp.vendor],
+    [t('pdfExpDate'), exp.date], [t('pdfInvRef'), exp.invoiceRef], [t('pdfDesc'), exp.description], [t('pdfVendor'), exp.vendor],
     [t('pdfCategory'), exp.category], [t('pdfAmount'), fmtMoney(exp.amount, exp.currency)],
   ];
   for (const [label, value] of rows) {
