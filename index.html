@@ -272,6 +272,7 @@ const TEXT = {
   pdfGenerated: 'Generated',
   pdfPurpose: 'Purpose',
   pdfTotal: 'Total claimed',
+  pdfPerCurrency: 'One total per currency. Amounts are not converted.',
   pdfInWords: 'In words',
   pdfSubtotal: 'Total',
   pdfMissingNote: 'Note: some expenses are missing an invoice or payment evidence.',
@@ -951,6 +952,8 @@ function drawCover(ctx, page, exps) {
   page.drawText(safe(t('pdfTotal')), { x: M, y, size: 12, font: bold, color: ink });
   y -= 24;
   const sums = totalsByCurrency(exps);
+  page.drawText(safe(t('pdfPerCurrency')), { x: M, y, size: 9, font, color: muted });
+  y -= 22;
   if (!Object.keys(sums).length) {
     page.drawText(safe(fmtMoney(0, c.currency)), { x: M, y, size: 20, font: bold, color: ink });
     y -= 26;
@@ -975,7 +978,7 @@ function drawCover(ctx, page, exps) {
 // Summary table: paginates with a repeated header row.
 function drawSummary(ctx, exps) {
   const { doc, font, bold, M, ink, muted, tint, rule, warn } = ctx;
-  const cols = [22, 62, 135, 90, 60, 70, 60];          // sums to 499 pt (A4 content width)
+  const cols = [22, 60, 118, 85, 60, 90, 64];          // sums to 499 pt (A4 content width)
   const aligns = ['left', 'left', 'left', 'left', 'left', 'right', 'left'];
   let page = doc.addPage(ctx.size);
   const { width, height } = page.getSize();
