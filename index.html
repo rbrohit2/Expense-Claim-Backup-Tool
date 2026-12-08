@@ -86,7 +86,7 @@ progress{width:100%;margin-top:12px;accent-color:var(--accent)}
       <div><label for="f-department" data-i18n="lblDept"></label><input id="f-department"></div>
       <div><label for="f-claimId" data-i18n="lblClaimId"></label><input id="f-claimId" data-i18n-ph="phClaimId"></div>
       <div><label for="f-date" data-i18n="lblDate"></label><input id="f-date" type="date"></div>
-      <div><label for="f-currency" data-i18n="lblCurrency"></label><select id="f-currency"></select></div>
+      <div><label for="f-currency" data-i18n="lblCurrency"></label><input id="f-currency" list="currency-list" maxlength="6" data-i18n-ph="phCurrency" style="text-transform:uppercase" aria-describedby="err-currency"><p class="err" id="err-currency"></p></div>
       <div class="span-all">
         <label for="f-purpose" data-i18n="lblPurpose"></label>
         <textarea id="f-purpose" rows="2"></textarea>
@@ -172,6 +172,9 @@ const CONFIG = {
     jpeg: ['image/jpeg', 'image/jpg'],
     png: ['image/png'],
   },
+  // Minor-unit name used when writing the fraction in words (e.g. "eleven paise").
+  minorUnits: { INR: 'paise', USD: 'cents', EUR: 'cents', GBP: 'pence', AUD: 'cents', CAD: 'cents', SGD: 'cents', JPY: '' },
+  defaultMinorUnit: 'cents',
   pageSizes: { A4: [595.28, 841.89], Letter: [612, 792] },   // points
   defaultPageSize: 'A4',
   margin: 48,
@@ -198,7 +201,9 @@ const TEXT = {
   lblClaimId: 'Claim ID',
   phClaimId: 'Auto-generated if empty',
   lblDate: 'Claim date',
-  lblCurrency: 'Currency',
+  lblCurrency: 'Currency (code)',
+  phCurrency: 'e.g. USD',
+  errCurrency: 'Use a currency code of 2 to 6 letters or digits, such as USD or INR.',
   lblPurpose: 'Purpose / description',
   secExp: 'Expenses',
   btnAddExp: '+ Add expense',
@@ -426,14 +431,10 @@ function totalsByCurrency(expenses) {
 /* =====================================================================
    6. RENDERING: expense cards, attachment slots, live totals
    ===================================================================== */
-function currencyOptions(current) {
-  return [...new Set([...CONFIG.currencies, current].filter(Boolean))].map((c) => h('option', { value: c, text: c }));
-}
+const CURRENCY_RE = /^[A-Z0-9]{2,6}$/;   // ISO codes and custom codes
 
 function renderClaimCurrency() {
-  const sel = byId('f-currency');
-  sel.replaceChildren(...currencyOptions(state.claim.currency));
-  sel.value = state.claim.currency;
+  byId('f-currency').value = state.claim.currency ?? '';
 }
 
 function renderExpenses() {
@@ -456,11 +457,13 @@ function renderExpense(exp) {
     'aria-required': 'true', 'aria-describedby': `${exp.id}-amount-err`, value: exp.amount,
     oninput: (e) => { exp.amount = e.target.value === '' ? '' : Number(e.target.value); markDirty(); },
   });
-  r.currency = h('select', {
-    id: `${exp.id}-currency`,
-    onchange: (e) => { exp.currency = e.target.value; markDirty(); },
-  }, currencyOptions(exp.currency));
-  r.currency.value = exp.currency;
+  r.currencyErr = h('p', { class: 'err', id: `${exp.id}-currency-err` });
+  r.currency = h('input', {
+    id: `${exp.id}-currency`, type: 'text', list: 'currency-list', maxlength: '6',
+    placeholder: t('phCurrency'), style: 'text-transform:uppercase',
+    'aria-describedby': `${exp.id}-currency-err`, value: exp.currency,
+    oninput: (e) => { exp.currency = e.target.value.trim().toUpperCase(); markDirty(); },
+  });
 
   // Plain text fields share one helper.
   const field = (key, labelKey, type, extra = {}) => {
@@ -488,6 +491,7 @@ function renderExpense(exp) {
         h('div', {}, h('label', { for: `${exp.id}-amount`, text: t('lblAmount') }), r.amount),
         h('div', {}, h('label', { for: `${exp.id}-currency`, text: t('lblExpCurrency') }), r.currency)),
       r.amountErr,
+      r.currencyErr,
       h('div', { class: 'row', style: 'margin:8px 0' },
         h('button', { type: 'button', text: t('btnDup'), onclick: () => duplicateExpense(exp) }),
         h('button', { type: 'button', class: 'danger', text: t('btnDel'), onclick: () => removeExpense(exp) })),
@@ -645,9 +649,11 @@ function removeFile(exp, slot, id) {
 function validate() {
   const errs = [];
   if (!String(state.claim.claimant || '').trim()) errs.push({ el: 'f-claimant', msg: t('errClaimant') });
+  if (!CURRENCY_RE.test(state.claim.currency || '')) errs.push({ el: 'f-currency', msg: t('errCurrency') });
   if (!state.expenses.length) errs.push({ msg: t('errNoExpenses') });
   for (const exp of state.expenses) {
-    if (!(Number(exp.amount) > 0)) errs.push({ exp, msg: t('errAmount') });
+    if (!(Number(exp.amount) > 0)) errs.push({ exp, field: 'amount', msg: t('errAmount') });
+    if (!CURRENCY_RE.test(exp.currency || '')) errs.push({ exp, field: 'currency', msg: t('errCurrency') });
   }
   if (state.expenses.length && !state.expenses.some((e) => countAll(e) > 0)) errs.push({ msg: t('errNoFiles') });
   return errs;
@@ -657,10 +663,16 @@ function showErrors(errs) {
   const claimantErr = errs.find((e) => e.el === 'f-claimant');
   byId('err-claimant').textContent = claimantErr ? claimantErr.msg : '';
   byId('f-claimant').setAttribute('aria-invalid', String(Boolean(claimantErr)));
+  const curErr = errs.find((e) => e.el === 'f-currency');
+  byId('err-currency').textContent = curErr ? curErr.msg : '';
+  byId('f-currency').setAttribute('aria-invalid', String(Boolean(curErr)));
   for (const exp of state.expenses) {
-    const e = errs.find((x) => x.exp === exp);
+    const e = errs.find((x) => x.exp === exp && x.field === 'amount');
     exp.refs.amountErr.textContent = e ? e.msg : '';
     exp.refs.amount.setAttribute('aria-invalid', String(Boolean(e)));
+    const c = errs.find((x) => x.exp === exp && x.field === 'currency');
+    exp.refs.currencyErr.textContent = c ? c.msg : '';
+    exp.refs.currency.setAttribute('aria-invalid', String(Boolean(c)));
   }
   byId('gen-errors').textContent = errs.filter((e) => !e.el && !e.exp).map((e) => e.msg).join(' ');
 }
@@ -870,12 +882,17 @@ function numToWords(n) {
   return words.join(' ');
 }
 
+// e.g. 110.11 INR -> "One hundred ten INR and eleven paise"; 5.00 USD -> "Five USD only"
 function amountInWords(cents, code) {
   const whole = Math.floor(cents / 100);
   const frac = cents % 100;
   if (whole >= 1e15) return safe(`${fmtNum(cents / 100)} ${code}`);
-  const w = numToWords(whole);
-  return `${w.charAt(0).toUpperCase()}${w.slice(1)} ${code} and ${pad(frac)}/100`;
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  const unit = Object.prototype.hasOwnProperty.call(CONFIG.minorUnits, code)
+    ? CONFIG.minorUnits[code] : CONFIG.defaultMinorUnit;
+  const head = `${cap(numToWords(whole))} ${code}`;
+  if (!frac) return `${head} only`;
+  return `${head} and ${numToWords(frac)}${unit ? ' ' + unit : ''}`;
 }
 
 function makeClaimId() {
@@ -1302,12 +1319,13 @@ async function init() {
   size.replaceChildren(...Object.keys(CONFIG.pageSizes).map((k) => h('option', { value: k, text: k })));
   size.value = CONFIG.defaultPageSize;
   document.body.append(h('datalist', { id: 'cat-list' }, CONFIG.categories.map((c) => h('option', { value: c }))));
+  document.body.append(h('datalist', { id: 'currency-list' }, CONFIG.currencies.map((c) => h('option', { value: c }))));
 
   // Claim field bindings
   for (const k of ['claimant', 'company', 'department', 'claimId', 'date', 'purpose']) {
     byId('f-' + k).addEventListener('input', (e) => { state.claim[k] = e.target.value; markDirty(); });
   }
-  byId('f-currency').addEventListener('change', (e) => { state.claim.currency = e.target.value; markDirty(); });
+  byId('f-currency').addEventListener('input', (e) => { state.claim.currency = e.target.value.trim().toUpperCase(); markDirty(); });
 
   // Buttons
   byId('add-expense').addEventListener('click', addExpense);
