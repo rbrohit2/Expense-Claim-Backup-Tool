@@ -166,6 +166,9 @@ const CONFIG = {
   categories: ['Travel', 'Meals', 'Lodging', 'Transport', 'Supplies', 'Services', 'Other'],
   slots: ['invoice', 'approval', 'payment', 'other'],
   maxFileSizeMB: 10,                      // files above this trigger a warning (not a block)
+  // Images at or above minBytes are resized and re-encoded as JPEG when that makes them smaller.
+  // PDFs are stored as uploaded.
+  imageCompression: { enabled: true, minBytes: 1048576, maxDimension: 2000, quality: 0.8 },
   fileTypes: {                            // extension -> allowed MIME types
     pdf: ['application/pdf'],
     jpg: ['image/jpeg', 'image/jpg'],
@@ -235,6 +238,7 @@ const TEXT = {
   errAmount: 'Amount must be greater than zero.',
   errNoFiles: 'Attach at least one supporting file.',
   errType: '"{name}" was skipped. Only PDF, JPG, JPEG and PNG are accepted.',
+  compressed: '{name}: compressed from {from} MB to {to} MB.',
   errTooLarge: '"{name}" is {size} MB, above the {limit} MB limit. Add it anyway?',
   fixErrors: 'Please fix the highlighted fields.',
   secGen: 'Generate backup PDF',
@@ -615,8 +619,49 @@ function removeExpense(exp) {
   byId('add-expense').focus();
 }
 
-// Validate type and size, then add and save a draft. Oversized files need confirmation.
-function addFiles(exp, slot, fileList) {
+// Decodes an image file through an <img> element (works in every browser that shows the page).
+function loadImage(file) {
+  const url = URL.createObjectURL(file);
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => { URL.revokeObjectURL(url); resolve(im); };
+    im.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')); };
+    im.src = url;
+  });
+}
+
+// Shrinks a large image: resize to maxDimension and re-encode as JPEG on a white background.
+// Returns the original file when compression is off, the file is small, or the result is not smaller.
+async function compressImage(file, kind) {
+  const cfg = CONFIG.imageCompression;
+  if (!cfg.enabled || kind === 'pdf' || file.size < cfg.minBytes) return file;
+  let img;
+  try { img = await loadImage(file); } catch (err) { return file; }
+  const srcW = img.naturalWidth;
+  const srcH = img.naturalHeight;
+  if (!srcW || !srcH) return file;
+  const scale = Math.min(1, cfg.maxDimension / Math.max(srcW, srcH));
+  const w = Math.max(1, Math.round(srcW * scale));
+  const hgt = Math.max(1, Math.round(srcH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = hgt;
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, w, hgt);
+  g.drawImage(img, 0, 0, w, hgt);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', cfg.quality));
+  if (!blob || blob.size >= file.size) return file;
+  const name = file.name.replace(/\.(png|jpe?g)$/i, '') + '.jpg';
+  setDataStatus(t('compressed', {
+    name, from: (file.size / 1048576).toFixed(1), to: (blob.size / 1048576).toFixed(1),
+  }));
+  return new File([blob], name, { type: 'image/jpeg' });
+}
+
+// Validate type and size, compress images, then add and save a draft.
+// Oversized files need confirmation.
+async function addFiles(exp, slot, fileList) {
   const rejected = [];
   for (const file of Array.from(fileList || [])) {
     const kind = detectKind(file);
@@ -625,11 +670,13 @@ function addFiles(exp, slot, fileList) {
     if (file.size > limit && !confirm(t('errTooLarge', {
       name: file.name, size: (file.size / 1048576).toFixed(1), limit: CONFIG.maxFileSizeMB,
     }))) continue;
-    const item = makeItem(file, kind);
+    const stored = await compressImage(file, kind);
+    const storedKind = stored === file ? kind : 'jpg';
+    const item = makeItem(stored, storedKind);
     exp.files[slot].push(item);
     // A file re-added after a reload replaces its "re-add" hint.
     exp.pending = exp.pending.filter((p) => !(p.slot === slot && p.name === file.name));
-    draftPut(draftKey(exp.id, item.uid), file, kind, slot).catch(() => setDataStatus(t('draftFail')));
+    draftPut(draftKey(exp.id, item.uid), stored, storedKind, slot).catch(() => setDataStatus(t('draftFail')));
   }
   exp.refs.error.textContent = rejected.join(' ');
   drawSlot(exp, slot);
