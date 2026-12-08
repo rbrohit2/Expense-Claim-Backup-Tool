@@ -180,7 +180,7 @@ const CONFIG = {
   defaultMinorUnit: 'cents',
   pageSizes: { A4: [595.28, 841.89], Letter: [612, 792] },   // points
   defaultPageSize: 'A4',
-  margin: 48,
+  margin: 28,                  // points (about 1 cm) on every page
   numberLocale: 'en-US',
   tocLinesPerPage: 32,
   storageKey: 'expense-claim-backup:v1',   // claim metadata (localStorage)
@@ -1029,11 +1029,12 @@ function drawCover(ctx, page, exps) {
 // Summary table: paginates with a repeated header row.
 function drawSummary(ctx, exps) {
   const { doc, font, bold, M, ink, muted, tint, rule, warn } = ctx;
-  const cols = [22, 60, 118, 85, 60, 90, 64];          // sums to 499 pt (A4 content width)
-  const aligns = ['left', 'left', 'left', 'left', 'left', 'right', 'left'];
   let page = doc.addPage(ctx.size);
   const { width, height } = page.getSize();
   const W = width - 2 * M;
+  // Column widths are proportional and scale to the content width of the chosen page size.
+  const cols = [22, 60, 118, 85, 60, 90, 64].map((c) => c * W / 499);
+  const aligns = ['left', 'left', 'left', 'left', 'left', 'right', 'left'];
   let y = height - M;
 
   page.drawText(safe(t('pdfSummary')), { x: M, y: y - 14, size: 14, font: bold, color: ink });
