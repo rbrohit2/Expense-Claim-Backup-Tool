@@ -59,6 +59,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .exp-title{overflow:hidden;text-overflow:ellipsis;min-width:0}
 progress{width:100%;margin-top:12px;accent-color:var(--accent)}
 .pg{white-space:nowrap;font-size:.8rem}
+.pgsel{width:78px;padding:3px 6px;font-size:.8rem}
 .sort{width:auto;padding:4px 6px;font-size:.85rem}
 .icon-btn.move{color:var(--fg);padding:2px 4px;font-size:.8rem}
 @media (max-width:600px){
@@ -245,6 +246,10 @@ const TEXT = {
   moveDown: 'Move {name} down',
   pagesOne: 'p. {p}',
   pagesRange: 'pp. {from}–{to}',
+  pagesInvalid: 'check pages',
+  pagesAll: 'All',
+  pagesFor: 'Pages to print for {name}',
+  errPages: 'Pages for "{name}" are not valid. Use numbers from 1 to {max}, e.g. 1 or 1,3-4.',
   warnMissing: '⚠ Missing: {list}',
   errClaimant: 'Claimant name is required.',
   errNoExpenses: 'Add at least one expense.',
@@ -433,9 +438,11 @@ function makeItem(file, kind, itemUid) {
   return {
     uid: itemUid || uid(), file, kind,
     url: kind === 'pdf' ? null : URL.createObjectURL(file),
-    pages: 1,        // page count in the PDF (refined by countPages for PDFs)
+    pages: 1,        // page count of the file (refined by countPages for PDFs)
+    pageSel: '',     // pages to print, e.g. "1,3-4"; blank = all
     pageText: '',    // label shown next to the file, e.g. "pp. 5-6"
     labelEl: null,   // DOM element for that label
+    pageInput: null, // DOM element for the page selection
   };
 }
 
@@ -448,6 +455,25 @@ async function countPages(item) {
   } catch (err) {
     return 1;   // unreadable: the PDF gets a note page instead
   }
+}
+
+// Pages of a file that go into the backup (0-based). Blank selection means all pages.
+// Returns null when the typed selection is not valid, e.g. "9" for a 3-page file.
+function pageIndices(item) {
+  if (item.kind !== 'pdf') return [0];
+  const total = item.pages || 1;
+  const txt = String(item.pageSel || '').trim();
+  if (!txt) return Array.from({ length: total }, (_, i) => i);
+  const out = new Set();
+  for (const part of txt.split(',')) {
+    const m = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    if (!m) return null;
+    const a = Number(m[1]);
+    const b = m[2] ? Number(m[2]) : a;
+    if (a < 1 || b > total || a > b) return null;
+    for (let x = a; x <= b; x++) out.add(x - 1);
+  }
+  return [...out].sort((x, y) => x - y);
 }
 function revokeExpense(exp) {
   for (const slot of CONFIG.slots) for (const it of exp.files[slot]) if (it.url) URL.revokeObjectURL(it.url);
@@ -497,6 +523,7 @@ function renderExpense(exp) {
     oninput: (e) => { exp.amount = e.target.value === '' ? '' : Number(e.target.value); markDirty(); },
   });
   r.currencyErr = h('p', { class: 'err', id: `${exp.id}-currency-err` });
+  r.pagesErr = h('p', { class: 'err' });
   r.currency = h('input', {
     id: `${exp.id}-currency`, type: 'text', list: 'currency-list', maxlength: '6',
     placeholder: t('phCurrency'), style: 'text-transform:uppercase',
@@ -532,6 +559,7 @@ function renderExpense(exp) {
         h('div', {}, h('label', { for: `${exp.id}-currency`, text: t('lblExpCurrency') }), r.currency)),
       r.amountErr,
       r.currencyErr,
+      r.pagesErr,
       h('div', { class: 'row', style: 'margin:8px 0' },
         h('button', { type: 'button', text: t('btnDup'), onclick: () => duplicateExpense(exp) }),
         h('button', { type: 'button', class: 'danger', text: t('btnDel'), onclick: () => removeExpense(exp) })),
@@ -595,6 +623,11 @@ function drawSlot(exp, slot) {
           : h('img', { class: 'thumb', src: it.url, alt: '' }),
         h('span', { class: 'fname', title: it.file.name, text: `${it.file.name} · ${fmtSize(it.file.size)}` }),
         it.labelEl,
+        it.kind === 'pdf' ? (it.pageInput = h('input', {
+          type: 'text', class: 'pgsel', value: it.pageSel || '', placeholder: t('pagesAll'),
+          'aria-label': t('pagesFor', { name: it.file.name }),
+          oninput: (e) => { it.pageSel = e.target.value.trim(); markDirty(); },
+        })) : null,
         h('button', {
           type: 'button', class: 'icon-btn move', 'aria-label': t('moveUp', { name: it.file.name }),
           text: '▲', disabled: i === 0, onclick: () => moveFile(exp, slot, i, -1),
@@ -679,6 +712,7 @@ function duplicateExpense(exp) {
     for (const it of exp.files[slot]) {
       const item = makeItem(it.file, it.kind);
       item.pages = it.pages;
+      item.pageSel = it.pageSel;
       copy.files[slot].push(item);
       draftPut(draftKey(copy.id, item.uid), it.file, it.kind, slot).catch(() => setDataStatus(t('draftFail')));
     }
@@ -787,6 +821,13 @@ function validate() {
   for (const exp of state.expenses) {
     if (!(Number(exp.amount) > 0)) errs.push({ exp, field: 'amount', msg: t('errAmount') });
     if (!CURRENCY_RE.test(exp.currency || '')) errs.push({ exp, field: 'currency', msg: t('errCurrency') });
+    for (const slot of CONFIG.slots) {
+      for (const it of exp.files[slot]) {
+        if (it.kind === 'pdf' && it.pageSel && !pageIndices(it)) {
+          errs.push({ exp, field: 'pages', msg: t('errPages', { name: it.file.name, max: it.pages }) });
+        }
+      }
+    }
   }
   if (state.expenses.length && !state.expenses.some((e) => countAll(e) > 0)) errs.push({ msg: t('errNoFiles') });
   return errs;
@@ -806,6 +847,8 @@ function showErrors(errs) {
     const c = errs.find((x) => x.exp === exp && x.field === 'currency');
     exp.refs.currencyErr.textContent = c ? c.msg : '';
     exp.refs.currency.setAttribute('aria-invalid', String(Boolean(c)));
+    const pe = errs.find((x) => x.exp === exp && x.field === 'pages');
+    exp.refs.pagesErr.textContent = pe ? pe.msg : '';
   }
   byId('gen-errors').textContent = errs.filter((e) => !e.el && !e.exp).map((e) => e.msg).join(' ');
 }
@@ -839,7 +882,7 @@ function attachmentMeta(exp) {
   const meta = [];
   for (const slot of CONFIG.slots) {
     for (const it of exp.files[slot]) {
-      meta.push({ uid: it.uid, slot, name: it.file.name, size: it.file.size, type: it.file.type });
+      meta.push({ uid: it.uid, slot, name: it.file.name, size: it.file.size, type: it.file.type, pageSel: it.pageSel || '' });
     }
   }
   return [...meta, ...exp.pending.map((p) => ({ ...p }))];
@@ -875,7 +918,7 @@ function hydrate(data) {
       .filter((a) => CONFIG.slots.includes(a.slot))
       .map((a) => ({
         uid: String(a.uid || ''), slot: a.slot, name: String(a.name || ''),
-        size: Number(a.size) || 0, type: String(a.type || ''),
+        size: Number(a.size) || 0, type: String(a.type || ''), pageSel: String(a.pageSel || ''),
       }));
     return e;
   });
@@ -890,6 +933,7 @@ async function restoreDrafts() {
       if (!rec || !rec.file) continue;
       exp.pending = exp.pending.filter((x) => x !== p);
       const item = makeItem(rec.file, rec.kind, p.uid);
+      item.pageSel = p.pageSel || '';
       exp.files[p.slot].push(item);
       countPages(item).then((n) => { item.pages = n; schedulePageLabels(); });
       drawSlot(exp, p.slot);
@@ -1300,9 +1344,10 @@ async function computePageMap() {
     cursor += 1;                                          // expense divider page
     for (const slot of CONFIG.slots) {
       for (const item of exp.files[slot]) {
-        const n = item.pages || 1;
-        map.set(item, { from: cursor, to: cursor + n - 1 });
-        cursor += n;
+        const idx = pageIndices(item);
+        if (!idx) { map.set(item, null); continue; }
+        map.set(item, { from: cursor, to: cursor + idx.length - 1 });
+        cursor += idx.length;
       }
     }
   }
@@ -1321,9 +1366,10 @@ async function refreshPageLabels() {
   for (const exp of state.expenses) {
     for (const slot of CONFIG.slots) {
       for (const item of exp.files[slot]) {
+        if (!map.has(item)) continue;
         const r = map.get(item);
-        if (!r) continue;
-        item.pageText = r.from === r.to ? t('pagesOne', { p: r.from }) : t('pagesRange', { from: r.from, to: r.to });
+        item.pageText = !r ? t('pagesInvalid')
+          : r.from === r.to ? t('pagesOne', { p: r.from }) : t('pagesRange', { from: r.from, to: r.to });
         if (item.labelEl) item.labelEl.textContent = item.pageText;
       }
     }
@@ -1381,7 +1427,7 @@ async function buildPdf(onStep) {
           if (item.kind === 'pdf') {
             // ignoreEncryption lets many owner-password-protected PDFs load
             const src = await PDFDocument.load(await item.file.arrayBuffer(), { ignoreEncryption: true });
-            const copied = await doc.copyPages(src, src.getPageIndices());
+            const copied = await doc.copyPages(src, pageIndices(item));
             copied.forEach((p) => doc.addPage(p));
             entry.attached.push({ slot, name, page: firstPage, pages: copied.length });
           } else {
