@@ -58,6 +58,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .exp-title{overflow:hidden;text-overflow:ellipsis;min-width:0}
 progress{width:100%;margin-top:12px;accent-color:var(--accent)}
+.pg{white-space:nowrap;font-size:.8rem}
+.sort{width:auto;padding:4px 6px;font-size:.85rem}
+.icon-btn.move{color:var(--fg);padding:2px 4px;font-size:.8rem}
 @media (max-width:600px){
   .wrap{padding:10px}
   h1{font-size:1.2rem}
@@ -232,6 +235,16 @@ const TEXT = {
   dropHint: 'Drop PDF, JPG or PNG files here',
   pendingItem: 'Re-add: {name}',
   btnRemove: 'Remove {name}',
+  sortBy: 'Sort…',
+  sortNameAsc: 'Name (A to Z)',
+  sortNameDesc: 'Name (Z to A)',
+  sortSizeAsc: 'Size (smallest first)',
+  sortSizeDesc: 'Size (largest first)',
+  sortLabel: 'Sort {slot} files',
+  moveUp: 'Move {name} up',
+  moveDown: 'Move {name} down',
+  pagesOne: 'p. {p}',
+  pagesRange: 'pp. {from}–{to}',
   warnMissing: '⚠ Missing: {list}',
   errClaimant: 'Claimant name is required.',
   errNoExpenses: 'Add at least one expense.',
@@ -408,6 +421,7 @@ function newExpense(p = {}) {
     currency: p.currency || state.claim.currency,
     files: { invoice: [], approval: [], payment: [], other: [] },  // { uid, file, kind, url }
     pending: [],   // metadata of attachments whose draft was not found (must be re-added)
+    metaOrder: [], // attachment uids in the order they were saved
     refs: {},      // DOM references, rebuilt on every render
   };
 }
@@ -416,7 +430,24 @@ const countAll = (exp) => CONFIG.slots.reduce((n, s) => n + exp.files[s].length,
 const missingSlots = (exp) => ['invoice', 'payment'].filter((s) => exp.files[s].length === 0);
 
 function makeItem(file, kind, itemUid) {
-  return { uid: itemUid || uid(), file, kind, url: kind === 'pdf' ? null : URL.createObjectURL(file) };
+  return {
+    uid: itemUid || uid(), file, kind,
+    url: kind === 'pdf' ? null : URL.createObjectURL(file),
+    pages: 1,        // page count in the PDF (refined by countPages for PDFs)
+    pageText: '',    // label shown next to the file, e.g. "pp. 5-6"
+    labelEl: null,   // DOM element for that label
+  };
+}
+
+// Number of pages a file adds to the backup. Images are always one page.
+async function countPages(item) {
+  if (item.kind !== 'pdf') return 1;
+  try {
+    const src = await PDFLib.PDFDocument.load(await item.file.arrayBuffer(), { ignoreEncryption: true });
+    return Math.max(1, src.getPageCount());
+  } catch (err) {
+    return 1;   // unreadable: the PDF gets a note page instead
+  }
 }
 function revokeExpense(exp) {
   for (const slot of CONFIG.slots) for (const it of exp.files[slot]) if (it.url) URL.revokeObjectURL(it.url);
@@ -450,6 +481,7 @@ function renderExpenses() {
     ? state.expenses.map(renderExpense)
     : [h('p', { class: 'muted', text: t('noExpenses') })]));
   refreshTotals();
+  schedulePageLabels();
 }
 
 // One expense card. Native <details> gives keyboard-accessible collapse.
@@ -521,8 +553,17 @@ function renderSlot(exp, slot) {
     onchange: (e) => { addFiles(exp, slot, e.target.files); e.target.value = ''; },
   });
   add.addEventListener('click', () => input.click());
+  const sort = h('select', {
+    class: 'sort', 'aria-label': t('sortLabel', { slot: t('slot_' + slot) }),
+    onchange: (e) => { sortFiles(exp, slot, e.target.value); e.target.value = ''; },
+  },
+    h('option', { value: '', text: t('sortBy') }),
+    h('option', { value: 'name-asc', text: t('sortNameAsc') }),
+    h('option', { value: 'name-desc', text: t('sortNameDesc') }),
+    h('option', { value: 'size-asc', text: t('sortSizeAsc') }),
+    h('option', { value: 'size-desc', text: t('sortSizeDesc') }));
   const drop = h('div', { class: 'drop', role: 'group', 'aria-labelledby': `${base}-label` },
-    h('div', { class: 'row between' }, label, add),
+    h('div', { class: 'row between' }, label, h('div', { class: 'row' }, sort, add)),
     input,
     h('p', { class: 'muted', id: `${base}-hint`, text: t('dropHint') }),
     list);
@@ -546,18 +587,57 @@ function drawSlot(exp, slot) {
   ref.label.textContent = `${t('slot_' + slot)} (${items.length})`;
   const pendingHere = exp.pending.filter((p) => p.slot === slot);
   ref.list.replaceChildren(
-    ...items.map((it) => h('li', {},
-      it.kind === 'pdf'
-        ? h('span', { class: 'icon', 'aria-hidden': 'true', text: 'PDF' })
-        : h('img', { class: 'thumb', src: it.url, alt: '' }),
-      h('span', { class: 'fname', title: it.file.name, text: `${it.file.name} · ${fmtSize(it.file.size)}` }),
-      h('button', {
-        type: 'button', class: 'icon-btn', 'aria-label': t('btnRemove', { name: it.file.name }),
-        text: '×', onclick: () => removeFile(exp, slot, it.uid),
-      }))),
+    ...items.map((it, i) => {
+      it.labelEl = h('span', { class: 'pg muted', text: it.pageText || '' });
+      return h('li', { tabindex: '-1' },
+        it.kind === 'pdf'
+          ? h('span', { class: 'icon', 'aria-hidden': 'true', text: 'PDF' })
+          : h('img', { class: 'thumb', src: it.url, alt: '' }),
+        h('span', { class: 'fname', title: it.file.name, text: `${it.file.name} · ${fmtSize(it.file.size)}` }),
+        it.labelEl,
+        h('button', {
+          type: 'button', class: 'icon-btn move', 'aria-label': t('moveUp', { name: it.file.name }),
+          text: '▲', disabled: i === 0, onclick: () => moveFile(exp, slot, i, -1),
+        }),
+        h('button', {
+          type: 'button', class: 'icon-btn move', 'aria-label': t('moveDown', { name: it.file.name }),
+          text: '▼', disabled: i === items.length - 1, onclick: () => moveFile(exp, slot, i, 1),
+        }),
+        h('button', {
+          type: 'button', class: 'icon-btn', 'aria-label': t('btnRemove', { name: it.file.name }),
+          text: '×', onclick: () => removeFile(exp, slot, it.uid),
+        }));
+    }),
     ...pendingHere.map((p) => h('li', { class: 'muted' },
       h('span', { class: 'icon', 'aria-hidden': 'true', text: '?' }),
       h('span', { class: 'fname', text: t('pendingItem', { name: p.name }) }))));
+}
+
+// Reorder one file within its slot (the order is what the PDF uses).
+function moveFile(exp, slot, i, dir) {
+  const list = exp.files[slot];
+  const j = i + dir;
+  if (j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+  drawSlot(exp, slot);
+  markDirty();
+  exp.refs.slots[slot].list.querySelectorAll('li')[j]?.focus();
+}
+
+// Sort one slot by name or size.
+function sortFiles(exp, slot, mode) {
+  const byName = (a, b) => a.file.name.localeCompare(b.file.name, undefined, { numeric: true, sensitivity: 'base' });
+  const bySize = (a, b) => a.file.size - b.file.size;
+  const cmp = {
+    'name-asc': byName,
+    'name-desc': (a, b) => byName(b, a),
+    'size-asc': bySize,
+    'size-desc': (a, b) => bySize(b, a),
+  }[mode];
+  if (!cmp) return;
+  exp.files[slot].sort(cmp);
+  drawSlot(exp, slot);
+  markDirty();
 }
 
 // Update the summary line and the missing-attachment warning for one expense.
@@ -598,6 +678,7 @@ function duplicateExpense(exp) {
   for (const slot of CONFIG.slots) {
     for (const it of exp.files[slot]) {
       const item = makeItem(it.file, it.kind);
+      item.pages = it.pages;
       copy.files[slot].push(item);
       draftPut(draftKey(copy.id, item.uid), it.file, it.kind, slot).catch(() => setDataStatus(t('draftFail')));
     }
@@ -676,6 +757,7 @@ async function addFiles(exp, slot, fileList) {
     // A file re-added after a reload replaces its "re-add" hint.
     exp.pending = exp.pending.filter((p) => !(p.slot === slot && p.name === file.name));
     draftPut(draftKey(exp.id, item.uid), stored, storedKind, slot).catch(() => setDataStatus(t('draftFail')));
+    countPages(item).then((n) => { item.pages = n; schedulePageLabels(); });
   }
   exp.refs.error.textContent = rejected.join(' ');
   drawSlot(exp, slot);
@@ -736,6 +818,7 @@ function markDirty() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 300);
   refreshTotals();
+  schedulePageLabels();
   if (submitted) showErrors(validate());
 }
 
@@ -787,6 +870,7 @@ function hydrate(data) {
     seen.add(id);
     const e = newExpense({ ...x, id });
     e.open = x.open !== false;
+    e.metaOrder = (Array.isArray(x.attachments) ? x.attachments : []).map((a) => String(a.uid || ''));
     e.pending = (Array.isArray(x.attachments) ? x.attachments : [])
       .filter((a) => CONFIG.slots.includes(a.slot))
       .map((a) => ({
@@ -805,11 +889,20 @@ async function restoreDrafts() {
       const rec = await withTimeout(draftGet(draftKey(exp.id, p.uid)).catch(() => undefined));
       if (!rec || !rec.file) continue;
       exp.pending = exp.pending.filter((x) => x !== p);
-      exp.files[p.slot].push(makeItem(rec.file, rec.kind, p.uid));
+      const item = makeItem(rec.file, rec.kind, p.uid);
+      exp.files[p.slot].push(item);
+      countPages(item).then((n) => { item.pages = n; schedulePageLabels(); });
       drawSlot(exp, p.slot);
       refreshExpenseSummary(exp);
     }
+    // Put restored files back in their saved order.
+    const rank = (it) => { const i = exp.metaOrder.indexOf(it.uid); return i < 0 ? 1e9 : i; };
+    for (const slot of CONFIG.slots) {
+      exp.files[slot].sort((a, b) => rank(a) - rank(b));
+      drawSlot(exp, slot);
+    }
   }
+  schedulePageLabels();
 }
 
 function syncClaimInputs() {
@@ -1178,16 +1271,10 @@ function drawToc(ctx, pages, entries) {
   });
 }
 
-// Builds the whole backup. onStep(done, total, label) drives the progress bar.
-async function buildPdf(onStep) {
-  const { PDFDocument, StandardFonts, rgb } = PDFLib;
-  const exps = state.expenses;
-  const withToc = byId('opt-toc').checked;
-  const doc = await PDFDocument.create();
-  doc.setTitle(`${state.claim.claimId} - ${t('pdfCover')}`);
-  doc.setCreator('Expense Claim Backup Tool');
-
-  const ctx = {
+// Shared PDF context: page size, margins, fonts and colours.
+async function makeCtx(doc) {
+  const { StandardFonts, rgb } = PDFLib;
+  return {
     doc, rgb,
     size: CONFIG.pageSizes[byId('opt-size').value] || CONFIG.pageSizes[CONFIG.defaultPageSize],
     M: CONFIG.margin,
@@ -1197,6 +1284,62 @@ async function buildPdf(onStep) {
     rule: rgb(0.8, 0.8, 0.8), warn: rgb(0.6, 0.35, 0),
     warnings: [],
   };
+}
+
+// Page map of the final PDF: where each file's pages fall. Built from a scratch document,
+// so the numbers match buildPdf exactly without producing the backup.
+async function computePageMap() {
+  const scratch = await PDFLib.PDFDocument.create();
+  const ctx = await makeCtx(scratch);
+  const exps = state.expenses;
+  const tocPages = byId('opt-toc').checked ? Math.ceil((exps.length + 1) / CONFIG.tocLinesPerPage) : 0;
+  drawSummary(ctx, exps);
+  let cursor = 2 + tocPages + scratch.getPageCount();   // next free page after cover, contents, summary
+  const map = new Map();
+  for (const exp of exps) {
+    cursor += 1;                                          // expense divider page
+    for (const slot of CONFIG.slots) {
+      for (const item of exp.files[slot]) {
+        const n = item.pages || 1;
+        map.set(item, { from: cursor, to: cursor + n - 1 });
+        cursor += n;
+      }
+    }
+  }
+  return map;
+}
+
+let pageLabelTimer;
+function schedulePageLabels() {
+  clearTimeout(pageLabelTimer);
+  pageLabelTimer = setTimeout(refreshPageLabels, 150);
+}
+
+async function refreshPageLabels() {
+  if (!window.PDFLib) return;
+  const map = await computePageMap();
+  for (const exp of state.expenses) {
+    for (const slot of CONFIG.slots) {
+      for (const item of exp.files[slot]) {
+        const r = map.get(item);
+        if (!r) continue;
+        item.pageText = r.from === r.to ? t('pagesOne', { p: r.from }) : t('pagesRange', { from: r.from, to: r.to });
+        if (item.labelEl) item.labelEl.textContent = item.pageText;
+      }
+    }
+  }
+}
+
+// Builds the whole backup. onStep(done, total, label) drives the progress bar.
+async function buildPdf(onStep) {
+  const { PDFDocument, StandardFonts, rgb } = PDFLib;
+  const exps = state.expenses;
+  const withToc = byId('opt-toc').checked;
+  const doc = await PDFDocument.create();
+  doc.setTitle(`${state.claim.claimId} - ${t('pdfCover')}`);
+  doc.setCreator('Expense Claim Backup Tool');
+
+  const ctx = await makeCtx(doc);
 
   // Progress: cover + summary + each file + each section + contents + footer.
   const totalFiles = exps.reduce((n, e) => n + countAll(e), 0);
@@ -1376,6 +1519,8 @@ async function init() {
   byId('import').addEventListener('click', () => byId('import-file').click());
   byId('import-file').addEventListener('change', onImportFile);
   byId('clear').addEventListener('click', clearAll);
+  byId('opt-toc').addEventListener('change', schedulePageLabels);
+  byId('opt-size').addEventListener('change', schedulePageLabels);
 
   // Restore saved metadata and attachment drafts, or start with one blank expense
   let data = null;
