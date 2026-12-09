@@ -280,7 +280,6 @@ const TEXT = {
   pdfPerCurrency: 'One total per currency. Amounts are not converted.',
   pdfInWords: 'In words',
   pdfSubtotal: 'Total',
-  pdfMissingNote: 'Note: some expenses are missing an invoice or payment evidence.',
   pdfSummary: 'Expense summary',
   pdfCol: ['#', 'Date', 'Description', 'Vendor', 'Category', 'Amount', 'Att.'],
   pdfContents: 'Contents',
@@ -1018,12 +1017,6 @@ function drawCover(ctx, page, exps) {
     }
     y -= 12;
   }
-  if (exps.some((e) => missingSlots(e).length)) {
-    for (const ln of wrapText(t('pdfMissingNote'), font, 9, W)) {
-      page.drawText(ln, { x: M, y, size: 9, font, color: warn });
-      y -= 13;
-    }
-  }
 }
 
 // Summary table: paginates with a repeated header row.
@@ -1084,12 +1077,6 @@ function drawSummary(ctx, exps) {
     const txt = safe(`${t('pdfSubtotal')} (${code}): ${fmtNum(cents / 100)}`);
     page.drawText(txt, { x: M + W - bold.widthOfTextAtSize(txt, 10), y, size: 10, font: bold, color: ink });
     y -= 16;
-  }
-  if (exps.some((e) => missingSlots(e).length)) {
-    for (const ln of wrapText(t('pdfMissingNote'), font, 9, W)) {
-      page.drawText(ln, { x: M, y, size: 9, font, color: warn });
-      y -= 13;
-    }
   }
 }
 
