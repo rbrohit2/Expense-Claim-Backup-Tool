@@ -60,6 +60,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 progress{width:100%;margin-top:12px;accent-color:var(--accent)}
 .pg{white-space:nowrap;font-size:.8rem}
 .pgsel{width:78px;padding:3px 6px;font-size:.8rem}
+.files li.fileitem{display:grid;grid-template-columns:40px minmax(0,1fr);gap:4px 10px;align-items:center}
+.fileitem>.thumb,.fileitem>.icon{grid-row:span 2}
+.fileitem .ctrl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.fileitem .fname{min-width:0}
 .sort{width:auto;padding:4px 6px;font-size:.85rem}
 .icon-btn.move{color:var(--fg);padding:2px 4px;font-size:.8rem}
 @media (max-width:600px){
@@ -617,29 +621,30 @@ function drawSlot(exp, slot) {
   ref.list.replaceChildren(
     ...items.map((it, i) => {
       it.labelEl = h('span', { class: 'pg muted', text: it.pageText || '' });
-      return h('li', { tabindex: '-1' },
+      return h('li', { tabindex: '-1', class: 'fileitem' },
         it.kind === 'pdf'
           ? h('span', { class: 'icon', 'aria-hidden': 'true', text: 'PDF' })
           : h('img', { class: 'thumb', src: it.url, alt: '' }),
         h('span', { class: 'fname', title: it.file.name, text: `${it.file.name} · ${fmtSize(it.file.size)}` }),
-        it.labelEl,
-        it.kind === 'pdf' ? (it.pageInput = h('input', {
-          type: 'text', class: 'pgsel', value: it.pageSel || '', placeholder: t('pagesAll'),
-          'aria-label': t('pagesFor', { name: it.file.name }),
-          oninput: (e) => { it.pageSel = e.target.value.trim(); markDirty(); },
-        })) : null,
-        h('button', {
-          type: 'button', class: 'icon-btn move', 'aria-label': t('moveUp', { name: it.file.name }),
-          text: '▲', disabled: i === 0, onclick: () => moveFile(exp, slot, i, -1),
-        }),
-        h('button', {
-          type: 'button', class: 'icon-btn move', 'aria-label': t('moveDown', { name: it.file.name }),
-          text: '▼', disabled: i === items.length - 1, onclick: () => moveFile(exp, slot, i, 1),
-        }),
-        h('button', {
-          type: 'button', class: 'icon-btn', 'aria-label': t('btnRemove', { name: it.file.name }),
-          text: '×', onclick: () => removeFile(exp, slot, it.uid),
-        }));
+        h('div', { class: 'ctrl' },
+          it.labelEl,
+          it.kind === 'pdf' ? (it.pageInput = h('input', {
+            type: 'text', class: 'pgsel', value: it.pageSel || '', placeholder: t('pagesAll'),
+            'aria-label': t('pagesFor', { name: it.file.name }),
+            oninput: (e) => { it.pageSel = e.target.value.trim(); markDirty(); },
+          })) : null,
+          h('button', {
+            type: 'button', class: 'icon-btn move', 'aria-label': t('moveUp', { name: it.file.name }),
+            text: '▲', disabled: i === 0, onclick: () => moveFile(exp, slot, i, -1),
+          }),
+          h('button', {
+            type: 'button', class: 'icon-btn move', 'aria-label': t('moveDown', { name: it.file.name }),
+            text: '▼', disabled: i === items.length - 1, onclick: () => moveFile(exp, slot, i, 1),
+          }),
+          h('button', {
+            type: 'button', class: 'icon-btn', 'aria-label': t('btnRemove', { name: it.file.name }),
+            text: '×', onclick: () => removeFile(exp, slot, it.uid),
+          })));
     }),
     ...pendingHere.map((p) => h('li', { class: 'muted' },
       h('span', { class: 'icon', 'aria-hidden': 'true', text: '?' }),
